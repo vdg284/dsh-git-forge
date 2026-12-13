@@ -20,6 +20,30 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - Dependabot no longer proposes major bumps of the React family (`react`, `react-dom`); at runtime they come from the host's React 18 seed modules and are upgraded by hand together with the host.
 
+## [1.4.0] - 2026-12-13
+
+### 修复
+
+- 裸 `git push`（不含内联 URL）此前无法解析推送目标，预检报「remote URL could not be resolved」而拒绝执行。新增 `lib/shared/remote-resolve.js` 的 `guessPushRemoteName` / `resolveExecutionDir` / `enrichPushClassification`，按命令实际执行目录解析仓库 remote 与 push URL 后再判定。
+- 预检把 `git -c key=value` 的配置键误当作目标 host（例如 `-c http.https://github.com.proxy=` 被识别成 `github.com.proxy`）。命令分类现改为引号感知的分段解析，并识别 `bash`/`sh`/`zsh`/`cmd`/`powershell`/`pwsh` 等 shell 启动器的内联负载。
+- 预检的受保护工具集补齐 `bash`、`pwsh`、`process` 与终端 `terminal_send`（此前 PTY 提交的命令未被拦截）。
+
+### 变更
+
+- `check` 脚本改为 `node --check lib/index.js && node --check lib/client.js && npm test`，把侧栏 `lib/client.js` 纳入语法检查。
+- `files` 白名单补入 `scripts/smoke-test.mjs`。
+
+### Fixed
+
+- A bare `git push` with no inline URL failed to resolve its target and was refused with "remote URL could not be resolved". Added `guessPushRemoteName` / `resolveExecutionDir` / `enrichPushClassification` in `lib/shared/remote-resolve.js` to resolve the repo remote and push URL from the command's actual execution directory first.
+- The preflight mistook the config key of `git -c key=value` for a target host (e.g. `-c http.https://github.com.proxy=` was read as `github.com.proxy`). Command classification now uses a quote-aware segment splitter and recognises inline payloads of `bash`/`sh`/`zsh`/`cmd`/`powershell`/`pwsh`.
+- The guarded tool set now includes `bash`, `pwsh`, `process` and the PTY's `terminal_send`, whose commands were previously unchecked.
+
+### Changed
+
+- The `check` script is now `node --check lib/index.js && node --check lib/client.js && npm test`, bringing the sidebar `lib/client.js` under syntax checking.
+- `scripts/smoke-test.mjs` added to the `files` whitelist.
+
 ## [1.3.0] - 2026-11-25
 
 ### 变更

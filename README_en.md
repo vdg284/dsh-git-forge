@@ -47,7 +47,7 @@ SSH remotes and the system `gh auth` are untouched and keep using your local SSH
 
 ```powershell
 # stop the running DSH first (a live service holds the dependency lock; start it again afterwards)
-dsh plugin --profile desktop add "dsh-git-forge@1.3.0"
+dsh plugin --profile desktop add "dsh-git-forge@1.4.0"
 ```
 
 > **Note**: After installing, **refresh the browser page**; the "Git Credentials" tab is opened from the right sidebar's guide page — restarting the host alone is not enough, because the client artifact is fetched when the page loads.

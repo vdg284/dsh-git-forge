@@ -4,7 +4,7 @@
  * Run: node scripts/smoke-test.mjs
  */
 import assert from 'node:assert/strict'
-import { execFileSync } from 'node:child_process'
+import { execFileSync, spawnSync } from 'node:child_process'
 import { syncBuiltinESMExports } from 'node:module'
 import fs, { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -26,6 +26,7 @@ import {
 } from '../lib/shared/git-policy.js'
 import { selectTokenAccountForHost } from '../lib/shared/credential-select.js'
 import { guessPushRemoteName } from '../lib/shared/remote-resolve.js'
+import { resolveExecutionDir, enrichPushClassification } from '../lib/shared/remote-resolve.js'
 import { packProblems } from './check-pack.mjs'
 const temp = mkdtempSync(join(tmpdir(), 'forge-test-'))
 process.env.DSH_HOME = temp
@@ -517,6 +518,112 @@ test('browser entry has only its host-provided React module', () => {
   const source = readFileSync(new URL('../lib/client.js', import.meta.url), 'utf8')
   assert.deepEqual([...source.matchAll(/\brequire\(["']([^"']+)["']\)/g)].map(m => m[1]), ['react'])
   assert.doesNotMatch(source, /\bimport\s*(?:\(|["'{*]|[\w$]+\s+from)|node:/)
+})
+
+// --- 1.4.0: shell-segment aware classification -------------------------------
+
+const PUSH_CASES_140 = [
+  'git push',
+  'git push origin main',
+  'git push origin main 2>&1 | Select-Object -Last 12',
+  'cd "E:\\schoolwork\\26毕设\\cs-workspace"; git push origin main',
+  'git -C "E:\\schoolwork\\26毕设\\cs-workspace" push origin main',
+  'git.exe push origin main',
+  '& git push origin main',
+  'cmd /c git push origin main',
+  'cmd.exe /c git push origin main',
+  'pwsh -c "git push origin main"',
+  "powershell -Command 'git push origin main'",
+  'git push --mirror',
+  'git push --all origin',
+  'GIT_SSH_COMMAND=ssh git push origin main',
+  'git --git-dir=.git push origin main',
+]
+
+const NOT_WRITE_CASES_140 = [
+  'echo "git push origin main"',
+  'Write-Output "git push"',
+  'git log --oneline',
+  'git status -sb',
+  'git commit -m "prepare to push"',
+  'git remote -v',
+  'git fetch origin',
+]
+
+for (const command of PUSH_CASES_140) {
+  test(`1.4.0 classify push: ${command}`, () => {
+    assert.equal(classifyGitWriteCommand(command).kind, 'push')
+  })
+}
+
+for (const command of NOT_WRITE_CASES_140) {
+  test(`1.4.0 classify none: ${command}`, () => {
+    assert.equal(classifyGitWriteCommand(command).kind, 'none')
+  })
+}
+
+test('1.4.0 targets stay inside the push segment', () => {
+  const after = classifyGitWriteCommand('git push https://github.com/a/b.git main; curl https://evil.example/x')
+  assert.deepEqual(after.targets.map((t) => t.host), ['github.com'])
+  const before = classifyGitWriteCommand('curl https://evil.example/x; git push https://github.com/a/b.git main')
+  assert.deepEqual(before.targets.map((t) => t.host), ['github.com'])
+  const two = classifyGitWriteCommand('git push https://github.com/a/b.git main; git push https://gitee.com/c/d.git main')
+  assert.deepEqual(two.targets.map((t) => t.host).sort(), ['gitee.com', 'github.com'])
+  assert.equal(classifyGitWriteCommand('git push origin main; curl https://evil.example/x').targets.length, 0)
+})
+
+test('1.4.0 guessPushRemoteName survives pipes and cd', () => {
+  assert.equal(guessPushRemoteName('git push origin main 2>&1 | Select-Object -Last 12'), 'origin')
+  assert.equal(guessPushRemoteName('cd "E:\\x"; git push upstream feature/x'), 'upstream')
+})
+
+const EXEC_BASE = normalizeProjectKey(process.cwd())
+const EXEC_SUB = join(EXEC_BASE, 'sub-repo')
+
+test('1.4.0 execution dir follows git -C, cd, workdir, then session workspace', () => {
+  assert.equal(resolveExecutionDir({ sessionCwd: EXEC_BASE, command: `cd "${EXEC_SUB}"; git push origin main` }), normalizeProjectKey(EXEC_SUB))
+  assert.equal(resolveExecutionDir({ sessionCwd: EXEC_BASE, command: 'cd sub-repo; git push origin main' }), normalizeProjectKey(EXEC_SUB))
+  assert.equal(resolveExecutionDir({ sessionCwd: EXEC_BASE, command: `git -C "${EXEC_SUB}" push origin main` }), normalizeProjectKey(EXEC_SUB))
+  assert.equal(resolveExecutionDir({ sessionCwd: EXEC_BASE, argsWorkdir: EXEC_SUB, command: 'git push origin main' }), normalizeProjectKey(EXEC_SUB))
+  assert.equal(resolveExecutionDir({ sessionCwd: EXEC_BASE, command: 'git push origin main' }), EXEC_BASE)
+  // a cd after the push must not move the resolution dir
+  assert.equal(resolveExecutionDir({ sessionCwd: EXEC_BASE, command: `git push origin main; cd "${EXEC_SUB}"` }), EXEC_BASE)
+})
+
+test('1.4.0 enrich resolves a bare push target from its repo remote', () => {
+  const hasGit = spawnSync('git', ['--version'], { encoding: 'utf8', timeout: 5000 })
+  if (hasGit.error || hasGit.status !== 0) {
+    console.log('     skip: git not available')
+    return
+  }
+  const root = mkdtempSync(join(tmpdir(), 'dgf-enrich-'))
+  try {
+    const repo = join(root, 'repo-a')
+    spawnSync('git', ['init', '-q', repo], { encoding: 'utf8', timeout: 10000 })
+    const add = spawnSync('git', ['remote', 'add', 'origin', 'https://github.com/vd/example.git'], { cwd: repo, encoding: 'utf8', timeout: 10000 })
+    assert.equal(add.status, 0, add.stderr || 'git remote add failed')
+
+    const command = 'git push origin main 2>&1 | Select-Object -Last 12'
+    const resolved = enrichPushClassification({
+      workdir: repo,
+      command,
+      classification: classifyGitWriteCommand(command),
+    })
+    assert.equal(resolved.targets.length, 1)
+    assert.equal(resolved.targets[0].host, 'github.com')
+    assert.equal(resolved.resolvedFromRemote, 'origin')
+
+    // a directory that is not a repository is reported, not silently allowed
+    const missing = enrichPushClassification({
+      workdir: root,
+      command: 'git push origin main',
+      classification: classifyGitWriteCommand('git push origin main'),
+    })
+    assert.equal(missing.resolveError, true)
+    assert.equal(missing.targets.length, 0)
+  } finally {
+    rmSync(root, { recursive: true, force: true })
+  }
 })
 
 let failed = 0
